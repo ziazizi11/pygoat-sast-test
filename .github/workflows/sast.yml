@@ -36,7 +36,8 @@ jobs:
       - name: Run Bandit
         continue-on-error: true
         run: |
-          pip install bandit
+          pip install bandit==1.9.4
+          bandit --version
           bandit -r . -f json -o sast-results/bandit.json || true
           echo "Bandit scan finished."
 
@@ -46,7 +47,8 @@ jobs:
       - name: Run Semgrep
         continue-on-error: true
         run: |
-          pip install semgrep
+          pip install semgrep==1.188.0
+          semgrep --version
           semgrep scan --config auto --json -o sast-results/semgrep.json . || true
           echo "Semgrep scan finished."
 
@@ -56,7 +58,8 @@ jobs:
       - name: Run Bearer
         continue-on-error: true
         run: |
-          curl -sfL https://raw.githubusercontent.com/Bearer/bearer/main/contrib/install.sh | sh
+          curl -sfL https://raw.githubusercontent.com/Bearer/bearer/main/contrib/install.sh | sh -s -- v2.1.3
+          ./bin/bearer version
           ./bin/bearer scan . --format json --output sast-results/bearer.json || true
           echo "Bearer scan finished."
 
@@ -68,6 +71,7 @@ jobs:
         continue-on-error: true
         with:
           languages: python
+          tools: 2.27.6
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
