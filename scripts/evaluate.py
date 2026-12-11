@@ -5,7 +5,7 @@ Thesis: Analisis Komparatif Efektivitas Alat SAST Tunggal dan Kombinasi Multi-To
         terhadap Akurasi Penilaian Keamanan Perangkat Lunak Python
 
 Focus:
-- Evaluasi Kinerja Confusion Matrix (TP, FP, FN, Precision, Recall, F1-Score)
+- Evaluasi Kinerja Confusion Matrix (TP, TN, FP, FN, Accuracy, Precision, Recall, F1-Score)
 - 15 Skenario Kombinasi (Skenario A, B, C, D)
 """
 
@@ -209,8 +209,12 @@ def is_matching(finding: Dict, gt: Dict, line_tolerance: int = 5) -> bool:
     return min_line <= f_line <= max_line
 
 
-def evaluate_findings(findings: List[Dict], ground_truth: List[Dict]) -> Tuple[int, int, int, float, float, float]:
-    """Compute TP, FP, FN, Precision, Recall, and F1-Score."""
+def evaluate_findings(
+    findings: List[Dict],
+    ground_truth: List[Dict],
+    total_global_fp: int = 0
+) -> Tuple[int, int, int, int, float, float, float, float]:
+    """Compute TP, TN, FP, FN, Accuracy, Precision, Recall, and F1-Score."""
     detected_gt_ids: Set[str] = set()
     tp_findings_indices: Set[int] = set()
 
@@ -223,12 +227,15 @@ def evaluate_findings(findings: List[Dict], ground_truth: List[Dict]) -> Tuple[i
     tp = len(detected_gt_ids)
     fn = len(ground_truth) - tp
     fp = len(findings) - len(tp_findings_indices)
+    tn = max(0, total_global_fp - fp)
 
+    total_cases = tp + tn + fp + fn
+    accuracy = (tp + tn) / total_cases if total_cases > 0 else 0.0
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
     f1 = (2 * precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
 
-    return tp, fp, fn, precision, recall, f1
+    return tp, tn, fp, fn, accuracy, precision, recall, f1
 
 
 def main():
@@ -251,6 +258,13 @@ def main():
         status = f"{len(f_list)} findings" if f_list else "Not found / 0 findings"
         print(f"    - {TOOL_DISPLAY_NAMES[tool].ljust(12)}: {status}")
 
+    # Compute global false-positive pool across all 4 tools for TN calculation
+    all_tools_findings = [f for t in ALL_TOOLS for f in tools_findings[t]]
+    total_global_fp = sum(
+        1 for f in all_tools_findings
+        if not any(is_matching(f, gt) for gt in gt_data)
+    )
+
     # 2. Compute 15 Scenarios
     records = []
     scenario_counter = 1
@@ -270,7 +284,9 @@ def main():
             for t in combo:
                 combined_findings.extend(tools_findings[t])
 
-            tp, fp, fn, prec, rec, f1 = evaluate_findings(combined_findings, gt_data)
+            tp, tn, fp, fn, acc, prec, rec, f1 = evaluate_findings(
+                combined_findings, gt_data, total_global_fp=total_global_fp
+            )
             records.append({
                 "scenario_id": f"SCN-{scenario_counter:03d}",
                 "scenario_name": scenario_name,
@@ -278,8 +294,10 @@ def main():
                 "tool_combination": "+".join(combo),
                 "total_findings": len(combined_findings),
                 "TP": tp,
+                "TN": tn,
                 "FP": fp,
                 "FN": fn,
+                "Accuracy (%)": f"{acc * 100:.2f}%",
                 "Precision (%)": f"{prec * 100:.2f}%",
                 "Recall (%)": f"{rec * 100:.2f}%",
                 "F1_Score (%)": f"{f1 * 100:.2f}%"
@@ -294,8 +312,10 @@ def main():
             "k_tools",
             "total_findings",
             "TP",
+            "TN",
             "FP",
             "FN",
+            "Accuracy (%)",
             "Precision (%)",
             "Recall (%)",
             "F1_Score (%)"
@@ -310,11 +330,11 @@ def main():
     # 3. Generate Clean Markdown Summary (ONLY 15 SCENARIOS TABLE)
     summary_md = "## 📊 Ringkasan Evaluasi Kinerja SAST (4 Tools - PyGoat)\n\n"
     summary_md += f"**Total Ground Truth Vulnerabilities:** {len(gt_data)} celah\n\n"
-    summary_md += "| Skenario Pengujian | TP | FP | FN | Precision (%) | Recall (%) | F1-Score (%) |\n"
-    summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n"
+    summary_md += "| Skenario Pengujian | TP | TN | FP | FN | Accuracy (%) | Precision (%) | Recall (%) | F1-Score (%) |\n"
+    summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
 
     for r in records:
-        summary_md += f"| {r['scenario_name']} | {r['TP']} | {r['FP']} | {r['FN']} | {r['Precision (%)']} | {r['Recall (%)']} | {r['F1_Score (%)']} |\n"
+        summary_md += f"| {r['scenario_name']} | {r['TP']} | {r['TN']} | {r['FP']} | {r['FN']} | {r['Accuracy (%)']} | {r['Precision (%)']} | {r['Recall (%)']} | {r['F1_Score (%)']} |\n"
 
     print("\n" + summary_md)
 
