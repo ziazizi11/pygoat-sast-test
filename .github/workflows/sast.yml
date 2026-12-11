@@ -53,15 +53,15 @@ jobs:
           echo "Semgrep scan finished."
 
       # ----------------------------------------------------
-      # 3. Bearer CLI Scan (API & Data Flow Security)
+      # 3. Horusec Scan (Multi-Language SAST & Secret Scan)
       # ----------------------------------------------------
-      - name: Run Bearer
+      - name: Run Horusec
         continue-on-error: true
         run: |
-          curl -sfL https://raw.githubusercontent.com/Bearer/bearer/main/contrib/install.sh | sh -s -- v2.1.3
-          ./bin/bearer version
-          ./bin/bearer scan . --format json --output sast-results/bearer.json || true
-          echo "Bearer scan finished."
+          curl -fsSL https://raw.githubusercontent.com/ZupIT/horusec/main/deployments/scripts/install.sh | bash -s v2.8.0
+          horusec version
+          horusec start -p "." -o "json" -O "sast-results/horusec.json" || true
+          echo "Horusec scan finished."
 
       # ----------------------------------------------------
       # 4. CodeQL Scan (Advanced Semantic Analysis)

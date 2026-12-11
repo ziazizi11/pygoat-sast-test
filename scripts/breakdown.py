@@ -29,14 +29,14 @@ BREAKDOWN_CSV = os.path.join(PROJECT_ROOT, "sast_vulnerability_breakdown.csv")
 ALL_TOOLS = [
     "bandit",
     "semgrep",
-    "bearer",
+    "horusec",
     "codeql"
 ]
 
 TOOL_DISPLAY_NAMES = {
     "bandit": "Bandit",
     "semgrep": "Semgrep",
-    "bearer": "Bearer-CLI",
+    "horusec": "Horusec",
     "codeql": "CodeQL"
 }
 
@@ -126,17 +126,22 @@ class SASTParser:
         return findings
 
     @staticmethod
-    def parse_bearer(filepath: str) -> List[Dict]:
+    def parse_horusec(filepath: str) -> List[Dict]:
         findings = []
         data = SASTParser._safe_load_json(filepath)
         if not data:
             return findings
-        for finding in data.get("findings", []):
+        for item in data.get("analysisVulnerabilities") or []:
+            vuln = item.get("vulnerabilities") or {}
+            try:
+                line_num = int(vuln.get("line") or 0)
+            except (ValueError, TypeError):
+                line_num = 0
             findings.append({
-                "tool": "bearer",
-                "file": normalize_path(finding.get("filename", "")),
-                "line": int(finding.get("line_number") or 0),
-                "rule_id": finding.get("cwe_ids", [""])[0] if finding.get("cwe_ids") else finding.get("id", "")
+                "tool": "horusec",
+                "file": normalize_path(vuln.get("file", "")),
+                "line": line_num,
+                "rule_id": vuln.get("rule_id") or vuln.get("securityTool", "")
             })
         return findings
 
@@ -153,11 +158,13 @@ def load_tool_findings(tool: str) -> List[Dict]:
             return SASTParser.parse_semgrep(f"{base}.json")
         if os.path.exists(os.path.join(PROJECT_ROOT, "semgrep-results.json")):
             return SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "semgrep-results.json"), "semgrep")
-    elif tool == "bearer":
+    elif tool == "horusec":
         if os.path.exists(f"{base}.sarif"):
-            return SASTParser.parse_sarif(f"{base}.sarif", "bearer")
+            return SASTParser.parse_sarif(f"{base}.sarif", "horusec")
         if os.path.exists(f"{base}.json"):
-            return SASTParser.parse_bearer(f"{base}.json")
+            return SASTParser.parse_horusec(f"{base}.json")
+        if os.path.exists(os.path.join(PROJECT_ROOT, "horusec-results.json")):
+            return SASTParser.parse_horusec(os.path.join(PROJECT_ROOT, "horusec-results.json"))
     elif tool == "codeql":
         if os.path.exists(f"{base}.sarif"):
             return SASTParser.parse_sarif(f"{base}.sarif", "codeql")
@@ -216,12 +223,12 @@ def main():
 
     # 2. Group by Severity
     severity_order = ["Critical", "High", "Medium", "Low"]
-    severity_counts: Dict[str, Dict] = {s: {"total": 0, "bandit": 0, "semgrep": 0, "bearer": 0, "codeql": 0, "all": 0} for s in severity_order}
+    severity_counts: Dict[str, Dict] = {s: {"total": 0, "bandit": 0, "semgrep": 0, "horusec": 0, "codeql": 0, "all": 0} for s in severity_order}
 
     for item in gt_data:
         sev = item.get("severity", "Medium")
         if sev not in severity_counts:
-            severity_counts[sev] = {"total": 0, "bandit": 0, "semgrep": 0, "bearer": 0, "codeql": 0, "all": 0}
+            severity_counts[sev] = {"total": 0, "bandit": 0, "semgrep": 0, "horusec": 0, "codeql": 0, "all": 0}
         severity_counts[sev]["total"] += 1
         item_id = item["id"]
 
@@ -240,7 +247,7 @@ def main():
         cwe = item.get("cwe", "")
         key = f"{v_type} ({cwe})" if cwe else v_type
         if key not in type_counts:
-            type_counts[key] = {"total": 0, "severity": item.get("severity", "Medium"), "bandit": 0, "semgrep": 0, "bearer": 0, "codeql": 0, "all": 0}
+            type_counts[key] = {"total": 0, "severity": item.get("severity", "Medium"), "bandit": 0, "semgrep": 0, "horusec": 0, "codeql": 0, "all": 0}
         type_counts[key]["total"] += 1
         item_id = item["id"]
 
@@ -257,9 +264,9 @@ def main():
     for item in gt_data:
         b_det = "YES" if item["id"] in tool_detected_gt["bandit"] else "NO"
         s_det = "YES" if item["id"] in tool_detected_gt["semgrep"] else "NO"
-        br_det = "YES" if item["id"] in tool_detected_gt["bearer"] else "NO"
+        h_det = "YES" if item["id"] in tool_detected_gt["horusec"] else "NO"
         c_det = "YES" if item["id"] in tool_detected_gt["codeql"] else "NO"
-        any_det = "YES" if (b_det == "YES" or s_det == "YES" or br_det == "YES" or c_det == "YES") else "NO"
+        any_det = "YES" if (b_det == "YES" or s_det == "YES" or h_det == "YES" or c_det == "YES") else "NO"
 
         breakdown_rows.append({
             "id": item["id"],
@@ -270,7 +277,7 @@ def main():
             "line": item["line"],
             "Bandit": b_det,
             "Semgrep": s_det,
-            "Bearer_CLI": br_det,
+            "Horusec": h_det,
             "CodeQL": c_det,
             "Status_Deteksi": "TERDETEKSI" if any_det == "YES" else "LOLOS (FN)",
             "description": item["description"]
@@ -280,7 +287,7 @@ def main():
     with open(BREAKDOWN_CSV, "w", newline="", encoding="utf-8") as csvfile:
         fieldnames = [
             "id", "type", "severity", "cwe", "file", "line",
-            "Bandit", "Semgrep", "Bearer_CLI", "CodeQL", "Status_Deteksi", "description"
+            "Bandit", "Semgrep", "Horusec", "CodeQL", "Status_Deteksi", "description"
         ]
         writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
         writer.writeheader()
@@ -294,32 +301,32 @@ def main():
 
     # Tabel 1: Severity
     summary_md += "### 1. Ringkasan Deteksi Berdasarkan Tingkat Keparahan (Severity)\n\n"
-    summary_md += "| Tingkat Keparahan | Total Celah | Bandit | Semgrep | Bearer-CLI | CodeQL | Terdeteksi Gabungan | Persentase Terdeteksi |\n"
+    summary_md += "| Tingkat Keparahan | Total Celah | Bandit | Semgrep | Horusec | CodeQL | Terdeteksi Gabungan | Persentase Terdeteksi |\n"
     summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
     for sev in severity_order:
-        data = severity_counts.get(sev, {"total": 0, "bandit": 0, "semgrep": 0, "bearer": 0, "codeql": 0, "all": 0})
+        data = severity_counts.get(sev, {"total": 0, "bandit": 0, "semgrep": 0, "horusec": 0, "codeql": 0, "all": 0})
         if data["total"] > 0:
             pct = (data["all"] / data["total"]) * 100
-            summary_md += f"| {sev} | {data['total']} | {data['bandit']} | {data['semgrep']} | {data['bearer']} | {data['codeql']} | {data['all']} | {pct:.1f}% |\n"
+            summary_md += f"| {sev} | {data['total']} | {data['bandit']} | {data['semgrep']} | {data['horusec']} | {data['codeql']} | {data['all']} | {pct:.1f}% |\n"
 
     # Tabel 2: CWE Types
     summary_md += "\n### 2. Ringkasan Deteksi Berdasarkan Jenis Kerentanan (CWE)\n\n"
-    summary_md += "| Jenis Kerentanan | Severity | Total Celah | Bandit | Semgrep | Bearer-CLI | CodeQL | Terdeteksi Gabungan |\n"
+    summary_md += "| Jenis Kerentanan | Severity | Total Celah | Bandit | Semgrep | Horusec | CodeQL | Terdeteksi Gabungan |\n"
     summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
     for k_type, data in type_counts.items():
-        summary_md += f"| {k_type} | {data['severity']} | {data['total']} | {data['bandit']} | {data['semgrep']} | {data['bearer']} | {data['codeql']} | {data['all']} / {data['total']} |\n"
+        summary_md += f"| {k_type} | {data['severity']} | {data['total']} | {data['bandit']} | {data['semgrep']} | {data['horusec']} | {data['codeql']} | {data['all']} / {data['total']} |\n"
 
     # Tabel 3: Full Ground Truth Matrix
     summary_md += "\n### 3. Rincian 19 Celah Ground Truth & Status Deteksi Alat\n\n"
-    summary_md += "| ID | File : Baris | Jenis Kerentanan | Severity | Bandit | Semgrep | Bearer-CLI | CodeQL | Status |\n"
+    summary_md += "| ID | File : Baris | Jenis Kerentanan | Severity | Bandit | Semgrep | Horusec | CodeQL | Status |\n"
     summary_md += "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n"
     for r in breakdown_rows:
         b_icon = "✔" if r["Bandit"] == "YES" else "✖"
         s_icon = "✔" if r["Semgrep"] == "YES" else "✖"
-        br_icon = "✔" if r["Bearer_CLI"] == "YES" else "✖"
+        h_icon = "✔" if r["Horusec"] == "YES" else "✖"
         c_icon = "✔" if r["CodeQL"] == "YES" else "✖"
         status_text = "Terdeteksi" if r["Status_Deteksi"] == "TERDETEKSI" else "Lolos (FN)"
-        summary_md += f"| {r['id']} | {r['file']}:{r['line']} | {r['type']} | {r['severity']} | {b_icon} | {s_icon} | {br_icon} | {c_icon} | {status_text} |\n"
+        summary_md += f"| {r['id']} | {r['file']}:{r['line']} | {r['type']} | {r['severity']} | {b_icon} | {s_icon} | {h_icon} | {c_icon} | {status_text} |\n"
 
     print("\n" + summary_md)
 

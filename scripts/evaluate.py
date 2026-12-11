@@ -29,14 +29,14 @@ OUTPUT_CSV = os.path.join(PROJECT_ROOT, "sast_evaluation_summary.csv")
 ALL_TOOLS = [
     "bandit",
     "semgrep",
-    "bearer",
+    "horusec",
     "codeql"
 ]
 
 TOOL_DISPLAY_NAMES = {
     "bandit": "Bandit",
     "semgrep": "Semgrep",
-    "bearer": "Bearer-CLI",
+    "horusec": "Horusec",
     "codeql": "CodeQL"
 }
 
@@ -133,19 +133,24 @@ class SASTParser:
         return findings
 
     @staticmethod
-    def parse_bearer(filepath: str) -> List[Dict]:
-        """Parse Bearer JSON report."""
+    def parse_horusec(filepath: str) -> List[Dict]:
+        """Parse Horusec JSON report."""
         findings = []
         data = SASTParser._safe_load_json(filepath)
         if not data:
             return findings
-        for finding in data.get("findings", []):
+        for item in data.get("analysisVulnerabilities") or []:
+            vuln = item.get("vulnerabilities") or {}
+            try:
+                line_num = int(vuln.get("line") or 0)
+            except (ValueError, TypeError):
+                line_num = 0
             findings.append({
-                "tool": "bearer",
-                "file": normalize_path(finding.get("filename", "")),
-                "line": int(finding.get("line_number") or 0),
-                "rule_id": finding.get("cwe_ids", [""])[0] if finding.get("cwe_ids") else finding.get("id", ""),
-                "message": finding.get("title", "")
+                "tool": "horusec",
+                "file": normalize_path(vuln.get("file", "")),
+                "line": line_num,
+                "rule_id": vuln.get("rule_id") or vuln.get("securityTool", ""),
+                "message": vuln.get("details", "")
             })
         return findings
 
@@ -163,11 +168,13 @@ def load_tool_findings(tool: str) -> List[Dict]:
             return SASTParser.parse_semgrep(f"{base}.json")
         if os.path.exists(os.path.join(PROJECT_ROOT, "semgrep-results.json")):
             return SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "semgrep-results.json"), "semgrep")
-    elif tool == "bearer":
+    elif tool == "horusec":
         if os.path.exists(f"{base}.sarif"):
-            return SASTParser.parse_sarif(f"{base}.sarif", "bearer")
+            return SASTParser.parse_sarif(f"{base}.sarif", "horusec")
         if os.path.exists(f"{base}.json"):
-            return SASTParser.parse_bearer(f"{base}.json")
+            return SASTParser.parse_horusec(f"{base}.json")
+        if os.path.exists(os.path.join(PROJECT_ROOT, "horusec-results.json")):
+            return SASTParser.parse_horusec(os.path.join(PROJECT_ROOT, "horusec-results.json"))
     elif tool == "codeql":
         if os.path.exists(f"{base}.sarif"):
             return SASTParser.parse_sarif(f"{base}.sarif", "codeql")
@@ -227,7 +234,7 @@ def evaluate_findings(findings: List[Dict], ground_truth: List[Dict]) -> Tuple[i
 def main():
     print("=" * 80)
     print("SAST BENCHMARK EVALUATOR (PyGoat) - 15 SCENARIOS COMBINATORIAL ANALYSIS")
-    print("Thesis Research Evaluation Pipeline (Bandit, Semgrep, Bearer-CLI, CodeQL)")
+    print("Thesis Research Evaluation Pipeline (Bandit, Semgrep, Horusec, CodeQL)")
     print("=" * 80)
 
     gt_data = load_ground_truth(GROUND_TRUTH_FILE)
