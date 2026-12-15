@@ -400,7 +400,7 @@ def main():
     summary_md += "| Skenario Pengujian | TP | TN | FP | FN | Accuracy (%) | Precision (%) | Recall (%) | F1-Score (%) |\n"
     summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
 
-   for r in records:
+    for r in records:
         summary_md += f"| {r['scenario_name']} | {r['TP']} | {r['TN']} | {r['FP']} | {r['FN']} | {r['Accuracy (%)']} | {r['Precision (%)']} | {r['Recall (%)']} | {r['F1_Score (%)']} |\n"
 
     print("\n" + summary_md)
