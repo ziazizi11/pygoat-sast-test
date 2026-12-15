@@ -6,7 +6,7 @@ Thesis: Analisis Komparatif Efektivitas Alat SAST Tunggal dan Kombinasi Multi-To
 
 Focus:
 - Evaluasi Kinerja Confusion Matrix (TP, TN, FP, FN, Accuracy, Precision, Recall, F1-Score)
-- 15 Skenario Kombinasi (Skenario A, B, C, D)
+- 15 Skenario Kombinasi (Skenario A, B, C, D) untuk Bandit, Semgrep, Bearer, dan CodeQL
 """
 
 import csv
@@ -29,14 +29,14 @@ OUTPUT_CSV = os.path.join(PROJECT_ROOT, "sast_evaluation_summary.csv")
 ALL_TOOLS = [
     "bandit",
     "semgrep",
-    "horusec",
+    "bearer",
     "codeql"
 ]
 
 TOOL_DISPLAY_NAMES = {
     "bandit": "Bandit",
     "semgrep": "Semgrep",
-    "horusec": "Horusec",
+    "bearer": "Bearer",
     "codeql": "CodeQL"
 }
 
@@ -56,6 +56,44 @@ def normalize_path(path: str) -> str:
     path = re.sub(r"^.*?pygoat-master/", "", path)
     path = re.sub(r"^(\./)+", "", path)
     return path.strip("/")
+
+
+def filter_python_findings(findings: List[Dict]) -> List[Dict]:
+    """Keep only Python source code findings outside the sast-results directory."""
+    filtered = []
+    for item in findings:
+        norm_file = normalize_path(item.get("file", ""))
+        if not norm_file or norm_file.startswith("sast-results/"):
+            continue
+        if not norm_file.endswith(".py"):
+            continue
+        item_copy = dict(item)
+        item_copy["file"] = norm_file
+        filtered.append(item_copy)
+    return filtered
+
+
+def deduplicate_findings(findings: List[Dict]) -> List[Dict]:
+    """Deduplicate findings by normalized (file, line) location for union evaluation."""
+    seen_locations: Set[Tuple[str, int]] = set()
+    unique_findings: List[Dict] = []
+
+    for item in findings:
+        norm_file = normalize_path(item.get("file", ""))
+        try:
+            line_num = int(item.get("line") or 0)
+        except (ValueError, TypeError):
+            line_num = 0
+
+        loc_key = (norm_file, line_num)
+        if loc_key not in seen_locations:
+            seen_locations.add(loc_key)
+            item_copy = dict(item)
+            item_copy["file"] = norm_file
+            item_copy["line"] = line_num
+            unique_findings.append(item_copy)
+
+    return unique_findings
 
 
 class SASTParser:
@@ -133,24 +171,43 @@ class SASTParser:
         return findings
 
     @staticmethod
-    def parse_horusec(filepath: str) -> List[Dict]:
-        """Parse Horusec JSON report."""
+    def parse_bearer(filepath: str) -> List[Dict]:
+        """Parse Bearer CLI JSON report (grouped by severity levels)."""
         findings = []
         data = SASTParser._safe_load_json(filepath)
-        if not data:
+        if not data or not isinstance(data, dict):
             return findings
-        for item in data.get("analysisVulnerabilities") or []:
-            vuln = item.get("vulnerabilities") or {}
+
+        severity_buckets = ("critical", "high", "medium", "low", "warning")
+        raw_items = []
+        for sev in severity_buckets:
+            bucket = data.get(sev)
+            if isinstance(bucket, list):
+                raw_items.extend(bucket)
+
+        # Fallback if findings are stored under top-level 'findings' or 'results'
+        if not raw_items:
+            for alt_key in ("findings", "results"):
+                if isinstance(data.get(alt_key), list):
+                    raw_items.extend(data[alt_key])
+
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            sink = item.get("sink") or {}
+            raw_line = item.get("line_number") or sink.get("start") or 0
             try:
-                line_num = int(vuln.get("line") or 0)
+                line_num = int(raw_line)
             except (ValueError, TypeError):
                 line_num = 0
+
+            raw_file = item.get("filename") or item.get("full_filename") or ""
             findings.append({
-                "tool": "horusec",
-                "file": normalize_path(vuln.get("file", "")),
+                "tool": "bearer",
+                "file": normalize_path(raw_file),
                 "line": line_num,
-                "rule_id": vuln.get("rule_id") or vuln.get("securityTool", ""),
-                "message": vuln.get("details", "")
+                "rule_id": item.get("id") or item.get("rule_id") or "",
+                "message": item.get("title") or item.get("description") or ""
             })
         return findings
 
@@ -158,29 +215,32 @@ class SASTParser:
 def load_tool_findings(tool: str) -> List[Dict]:
     """Dispatch to specific parser according to available report file."""
     base = os.path.join(RESULTS_DIR, tool)
+    raw_findings: List[Dict] = []
+
     if tool == "bandit":
         if os.path.exists(f"{base}.json"):
-            return SASTParser.parse_bandit(f"{base}.json")
-        if os.path.exists(os.path.join(PROJECT_ROOT, "bandit-results.json")):
-            return SASTParser.parse_bandit(os.path.join(PROJECT_ROOT, "bandit-results.json"))
+            raw_findings = SASTParser.parse_bandit(f"{base}.json")
+        elif os.path.exists(os.path.join(PROJECT_ROOT, "bandit-results.json")):
+            raw_findings = SASTParser.parse_bandit(os.path.join(PROJECT_ROOT, "bandit-results.json"))
     elif tool == "semgrep":
         if os.path.exists(f"{base}.json"):
-            return SASTParser.parse_semgrep(f"{base}.json")
-        if os.path.exists(os.path.join(PROJECT_ROOT, "semgrep-results.json")):
-            return SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "semgrep-results.json"), "semgrep")
-    elif tool == "horusec":
-        if os.path.exists(f"{base}.sarif"):
-            return SASTParser.parse_sarif(f"{base}.sarif", "horusec")
+            raw_findings = SASTParser.parse_semgrep(f"{base}.json")
+        elif os.path.exists(os.path.join(PROJECT_ROOT, "semgrep-results.json")):
+            raw_findings = SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "semgrep-results.json"), "semgrep")
+    elif tool == "bearer":
         if os.path.exists(f"{base}.json"):
-            return SASTParser.parse_horusec(f"{base}.json")
-        if os.path.exists(os.path.join(PROJECT_ROOT, "horusec-results.json")):
-            return SASTParser.parse_horusec(os.path.join(PROJECT_ROOT, "horusec-results.json"))
+            raw_findings = SASTParser.parse_bearer(f"{base}.json")
+        elif os.path.exists(f"{base}.sarif"):
+            raw_findings = SASTParser.parse_sarif(f"{base}.sarif", "bearer")
+        elif os.path.exists(os.path.join(PROJECT_ROOT, "bearer-results.json")):
+            raw_findings = SASTParser.parse_bearer(os.path.join(PROJECT_ROOT, "bearer-results.json"))
     elif tool == "codeql":
         if os.path.exists(f"{base}.sarif"):
-            return SASTParser.parse_sarif(f"{base}.sarif", "codeql")
-        if os.path.exists(os.path.join(PROJECT_ROOT, "codeql-results.sarif")):
-            return SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "codeql-results.sarif"), "codeql")
-    return []
+            raw_findings = SASTParser.parse_sarif(f"{base}.sarif", "codeql")
+        elif os.path.exists(os.path.join(PROJECT_ROOT, "codeql-results.sarif")):
+            raw_findings = SASTParser.parse_sarif(os.path.join(PROJECT_ROOT, "codeql-results.sarif"), "codeql")
+
+    return filter_python_findings(raw_findings)
 
 
 def is_matching(finding: Dict, gt: Dict, line_tolerance: int = 5) -> bool:
@@ -191,7 +251,7 @@ def is_matching(finding: Dict, gt: Dict, line_tolerance: int = 5) -> bool:
     if not f_file or not gt_file:
         return False
 
-    if f_file != gt_file and not f_file.endswith(gt_file) and not gt_file.endswith(f_file):
+    if f_file != gt_file and not f_file.endswith("/" + gt_file):
         return False
 
     try:
@@ -199,10 +259,10 @@ def is_matching(finding: Dict, gt: Dict, line_tolerance: int = 5) -> bool:
     except (ValueError, TypeError):
         f_line = 0
 
-    if f_line <= 0:
-        return True
-
     gt_line = int(gt.get("line") or 0)
+    if f_line <= 0:
+        return gt_line <= 0
+
     min_line = max(1, gt_line - line_tolerance)
     max_line = gt_line + line_tolerance
 
@@ -241,7 +301,7 @@ def evaluate_findings(
 def main():
     print("=" * 80)
     print("SAST BENCHMARK EVALUATOR (PyGoat) - 15 SCENARIOS COMBINATORIAL ANALYSIS")
-    print("Thesis Research Evaluation Pipeline (Bandit, Semgrep, Horusec, CodeQL)")
+    print("Thesis Research Evaluation Pipeline (Bandit, Semgrep, Bearer, CodeQL)")
     print("=" * 80)
 
     gt_data = load_ground_truth(GROUND_TRUTH_FILE)
@@ -249,17 +309,23 @@ def main():
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
-    # 1. Collect findings for individual tools
+    # 1. Collect deduplicated Python findings for individual tools
     tools_findings: Dict[str, List[Dict]] = {}
     print("\n[*] Loading scan outputs from:", RESULTS_DIR)
     for tool in ALL_TOOLS:
-        f_list = load_tool_findings(tool)
-        tools_findings[tool] = f_list
-        status = f"{len(f_list)} findings" if f_list else "Not found / 0 findings"
+        raw_list = load_tool_findings(tool)
+        dedup_list = deduplicate_findings(raw_list)
+        tools_findings[tool] = dedup_list
+        if dedup_list:
+            status = f"{len(dedup_list)} unique .py findings (raw: {len(raw_list)})"
+        else:
+            status = "Not found / 0 findings"
         print(f"    - {TOOL_DISPLAY_NAMES[tool].ljust(12)}: {status}")
 
-    # Compute global false-positive pool across all 4 tools for TN calculation
-    all_tools_findings = [f for t in ALL_TOOLS for f in tools_findings[t]]
+    # Compute global deduplicated false-positive pool across all 4 tools for TN calculation
+    all_tools_findings = deduplicate_findings(
+        [f for t in ALL_TOOLS for f in tools_findings[t]]
+    )
     total_global_fp = sum(
         1 for f in all_tools_findings
         if not any(is_matching(f, gt) for gt in gt_data)
@@ -279,10 +345,11 @@ def main():
             else:
                 scenario_name = f"{letter} - {tool_display}"
 
-            # Combine findings (Union strategy)
-            combined_findings = []
+            # Combine findings using deduplicated Union strategy
+            merged = []
             for t in combo:
-                combined_findings.extend(tools_findings[t])
+                merged.extend(tools_findings[t])
+            combined_findings = deduplicate_findings(merged)
 
             tp, tn, fp, fn, acc, prec, rec, f1 = evaluate_findings(
                 combined_findings, gt_data, total_global_fp=total_global_fp
@@ -334,7 +401,7 @@ def main():
     summary_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
 
     for r in records:
-        summary_md += f"| {r['scenario_name']} | {r['TP']} | {r['TN']} | {r['FP']} | {r['FN']} | {r['Accuracy (%)']} | {r['Precision (%)']} | {r['Recall (%)']} | {r['F1_Score (%)']} |\n"
+        summary_md += f"| {r['scenario_name']} | {r['TP']} | {r['TN']} | {r['FP']} | {r['FN']} | {r['Accuracy (%)']} | {r['Precision (%)']} | {r['Recall (%)']} | {r['F1-Score (%)']} |\n"
 
     print("\n" + summary_md)
 
