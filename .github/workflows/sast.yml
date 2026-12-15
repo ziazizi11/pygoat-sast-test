@@ -49,41 +49,45 @@ jobs:
         run: |
           pip install semgrep==1.188.0
           semgrep --version
-          semgrep scan --config auto --json -o sast-results/semgrep.json . || true
+          semgrep scan --config auto --include='*.py' --exclude='sast-results' --json -o sast-results/semgrep.json . || true
           echo "Semgrep scan finished."
 
       # ----------------------------------------------------
-      # 3. Horusec Scan (Multi-Language SAST & Secret Scan)
+      # 3. Bearer Scan (Data Flow & Privacy/Security SAST)
       # ----------------------------------------------------
-      - name: Run Horusec
+      - name: Run Bearer
         continue-on-error: true
         run: |
-          curl -fsSL https://raw.githubusercontent.com/ZupIT/horusec/main/deployments/scripts/install.sh | bash -s v2.8.0
-          horusec version
-          horusec start -p "." -o "json" -O "sast-results/horusec.json" || true
-          echo "Horusec scan finished."
+          curl -sfL https://raw.githubusercontent.com/Bearer/bearer/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          bearer version
+          bearer scan . --format json --output sast-results/bearer.json --skip-path sast-results --no-color || true
+          echo "Bearer scan finished."
 
       # ----------------------------------------------------
       # 4. CodeQL Scan (Advanced Semantic Analysis)
       # ----------------------------------------------------
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         continue-on-error: true
         with:
           languages: python
-          tools: 2.27.6
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         continue-on-error: true
         with:
           output: sast-results/codeql-sarif-dir
+          upload: false
 
       - name: Prepare CodeQL SARIF
         continue-on-error: true
         run: |
-          if [ -f "sast-results/codeql-sarif-dir/python.sarif" ]; then
-            cp sast-results/codeql-sarif-dir/python.sarif sast-results/codeql.sarif
+          SARIF_FILE=$(find sast-results/codeql-sarif-dir -name "*.sarif" | head -n 1)
+          if [ -n "$SARIF_FILE" ] && [ -f "$SARIF_FILE" ]; then
+            cp "$SARIF_FILE" sast-results/codeql.sarif
+            echo "CodeQL SARIF copied from $SARIF_FILE"
+          else
+            echo "Warning: CodeQL SARIF file not found."
           fi
 
       # ----------------------------------------------------
