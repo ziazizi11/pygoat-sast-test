@@ -36,7 +36,7 @@ ALL_TOOLS = [
 TOOL_DISPLAY_NAMES = {
     "bandit": "Bandit",
     "semgrep": "Semgrep",
-    "bearer": "Bearer-CLI",
+    "bearer": "Bearer-Tool",
     "codeql": "CodeQL"
 }
 
